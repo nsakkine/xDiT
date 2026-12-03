@@ -372,6 +372,8 @@ class xFuserArgs:
     # AITER MHA v4 Sol-Attn (the AITER_*_SOL backends)
     solattn_beta: float = 0.5
     solattn_beta_schedule: Optional[str] = None
+    # AITER MHA v4 Sol^3 (AITER_BF16_SOL3): beta1,beta2,beta3
+    sol3_betas: str = "1.9,0.0,1.125"
     # NVIDIA Sol-Attn (the SOL_ATTN backend)
     sol_attn_tau: float = 0.2
     sol_attn_thresh_type: str = "exact"
@@ -1596,6 +1598,15 @@ class xFuserArgs:
             "reads the leading minus as another option.",
         )
         parser.add_argument(
+            "--sol3_betas",
+            type=str,
+            default="1.9,0.0,1.125",
+            metavar="B1,B2,B3",
+            help="Routing thresholds of AITER_BF16_SOL3: a KV block is Full above mean + B1*std "
+            "of the pooled scores, Mixed above mean + B2*std of the estimated block mass, and a "
+            "key in a Mixed block is computed above mean + B3*std of the Mixed keys' scores.",
+        )
+        parser.add_argument(
             "--sol_attn_tau",
             type=float,
             default=0.2,
@@ -1890,6 +1901,7 @@ class xFuserArgs:
             sparseattn_block_size=self.sparseattn_block_size,
             solattn_beta=self.solattn_beta,
             solattn_beta_schedule=self.solattn_beta_schedule,
+            sol3_betas=self.sol3_betas,
             use_sparseattn_head_balance=self.use_sparseattn_head_balance,
             sol_attn_tau=self.sol_attn_tau,
             sol_attn_thresh_type=self.sol_attn_thresh_type,
