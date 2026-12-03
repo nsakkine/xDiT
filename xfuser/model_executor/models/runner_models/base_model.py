@@ -856,6 +856,11 @@ class xFuserModel(abc.ABC):
         _validate_attention_head_dims(self, config)
         if config.attention_a2a != "none" and not self.capabilities.supports_attention_a2a:
             raise ValueError(f"Model {self.settings.model_name} does not support --attention_a2a.")
+        if config.attention2d.size > 1 and not self.capabilities.ring_degree:
+            raise ValueError(
+                f"Model {self.settings.model_name} does not support --attention2d_degree: it needs K/V "
+                "split across ranks, like --ring_degree."
+            )
         for key in ModelCapabilities.__annotations__.keys():
             config_value = getattr(
                 config, key, None
@@ -1573,9 +1578,11 @@ class xFuserModel(abc.ABC):
         use_compile = self.config.use_torch_compile
         ulysses_degree = self.config.ulysses_degree or 1
         ring_degree = self.config.ring_degree or 1
+        attention2d = self.config.attention2d.size
         height = input_args["height"]
         width = input_args["width"]
-        name = f"{self.settings.output_name}_u{ulysses_degree}r{ring_degree}_tc_{use_compile}_{height}x{width}"
+        parallel = f"u{ulysses_degree}r{ring_degree}" + (f"a{attention2d}" if attention2d > 1 else "")
+        name = f"{self.settings.output_name}_{parallel}_tc_{use_compile}_{height}x{width}"
         if self.config.task:
             name += f"_{self.config.task}"
         return name

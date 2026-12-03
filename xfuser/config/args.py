@@ -18,6 +18,7 @@ from xfuser.config.attention_a2a import (
     AttentionA2AConfig,
 )
 from xfuser.config.ulysses_a2a import UlyssesA2AConfig
+from xfuser.config.attention2d import parse_attention2d_degree
 from xfuser.core.distributed.attention_schedule import SolAttnBetaSchedule
 from xfuser.config.gemm import (
     GemmQuantizationSpec,
@@ -244,6 +245,7 @@ class xFuserArgs:
     shard_dit: Optional[bool] = False
     ulysses_degree: Optional[int] = 1
     ring_degree: Optional[int] = 1
+    attention2d_degree: Union[int, str] = 1
     # tensor parallel
     tensor_parallel_degree: int = 1
     text_encoder_tp_degree: int = 1
@@ -414,6 +416,9 @@ class xFuserArgs:
                 stacklevel=2,
             )
             self.use_sparseattn_head_balance = True
+        self.attention2d = parse_attention2d_degree(self.attention2d_degree)
+        if self.attention2d.size > 1 and self.ring_degree != 1:
+            raise ValueError("--attention2d_degree and --ring_degree both split K/V; set only one above 1")
         self._resolve_attention_a2a()
         self.mha_v4_kv_splits = _normalize_mha_v4_kv_splits(self.mha_v4_kv_splits)
         self._validate_ulysses_a2a()
@@ -535,8 +540,15 @@ class xFuserArgs:
             raise ValueError("--attention_a2a currently requires batch size 1")
         if self.ring_degree != 1:
             raise ValueError("--attention_a2a does not support ring parallelism")
+        if self.attention2d.size != 1:
+            raise ValueError("--attention_a2a does not support attention2D parallelism")
         if self.use_sparseattn_head_balance:
             raise ValueError("--attention_a2a does not support sparse-attention head balancing")
+
+    @property
+    def kv_split_degree(self) -> int:
+        """The ranks that split K/V in attention: ring or attention2D."""
+        return (self.ring_degree or 1) * self.attention2d.size
 
     @property
     def gemm_quantization_spec(self) -> GemmQuantizationSpec:
@@ -750,6 +762,12 @@ class xFuserArgs:
             type=int,
             default=1,
             help="Ring sequence parallel degree. Used in attention layer.",
+        )
+        parallel_group.add_argument(
+            "--attention2d_degree",
+            type=str,
+            default="1",
+            help="attention2D sequence parallel degree: N, or a grid KV_GROUPxQ_GROUP such as 8x2 (K/V all-gathered over 8 ranks on one host, Q exchanged over 2). N takes the ranks of each host as the K/V group. Used in attention layer; exclusive with --ring_degree > 1.",
         )
         parallel_group.add_argument(
             "--shard_dit",
@@ -1106,6 +1124,12 @@ class xFuserArgs:
             type=int,
             default=1,
             help="Ring sequence parallel degree. Used in attention layer.",
+        )
+        parser.add_argument(
+            "--attention2d_degree",
+            type=str,
+            default="1",
+            help="attention2D sequence parallel degree: N, or a grid KV_GROUPxQ_GROUP such as 8x2 (K/V all-gathered over 8 ranks on one host, Q exchanged over 2). N takes the ranks of each host as the K/V group. Used in attention layer; exclusive with --ring_degree > 1.",
         )
         parser.add_argument(
             "--pipefusion_parallel_degree",
@@ -1929,6 +1953,8 @@ class xFuserArgs:
             sp_config=SequenceParallelConfig(
                 ulysses_degree=self.ulysses_degree,
                 ring_degree=self.ring_degree,
+                attention2d_degree=self.attention2d.size,
+                attention2d_kv_group_size=self.attention2d.kv_group_size,
                 shard_dit=self.shard_dit,
                 dit_parallel_size=self.dit_parallel_size,
             ),

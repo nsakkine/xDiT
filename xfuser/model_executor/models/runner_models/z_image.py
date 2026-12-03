@@ -167,7 +167,7 @@ class xFuserZImageModel(xFuserModel):
         after SP chunking each GPU may see M <= 16, which is below the minimum
         M required by the ``torch._int_mm`` kernel used by torch.compile.
         """
-        sp_world_size = (config.ulysses_degree or 1) * (config.ring_degree or 1)
+        sp_world_size = (config.ulysses_degree or 1) * config.kv_split_degree
         if sp_world_size > 1 and config.use_int8_gemms:
             self.settings.int8_gemm_module_list = [
                 m for m in self.settings.int8_gemm_module_list if m != "transformer.context_refiner"
@@ -262,7 +262,7 @@ class xFuserZImageTurboModel(xFuserModel):
         after SP chunking each GPU may see M <= 16, which is below the minimum
         M required by the ``torch._int_mm`` kernel used by torch.compile.
         """
-        sp_world_size = (config.ulysses_degree or 1) * (config.ring_degree or 1)
+        sp_world_size = (config.ulysses_degree or 1) * config.kv_split_degree
         if sp_world_size > 1 and config.use_int8_gemms:
             self.settings.int8_gemm_module_list = [
                 m for m in self.settings.int8_gemm_module_list if m != "transformer.context_refiner"

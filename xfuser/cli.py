@@ -15,6 +15,8 @@ import signal
 import subprocess
 from typing import List, Optional, Tuple
 
+from xfuser.config.attention2d import parse_attention2d_degree
+
 # Torchrun-specific arguments that should be extracted and not passed to the runner
 TORCHRUN_ARGS = {
     "--nnodes": "1",
@@ -44,6 +46,7 @@ def _degree_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="xdit", add_help=False, allow_abbrev=False)
     for flag in DEGREE_ARGS:
         parser.add_argument(*_spellings(flag), dest=flag[2:], type=int, default=1)
+    parser.add_argument(*_spellings("--attention2d_degree"), dest="attention2d_degree", default="1")
     parser.add_argument(*_spellings("--use_cfg_parallel"), dest="use_cfg_parallel", action="store_true")
     return parser
 
@@ -54,6 +57,7 @@ def get_nproc_from_args(args: List[str]) -> int:
     """
     parsed, _ = _degree_parser().parse_known_args(args)
     degrees = [getattr(parsed, flag[2:]) for flag in DEGREE_ARGS]
+    degrees.append(parse_attention2d_degree(parsed.attention2d_degree).size)
     cfg_degree = 2 if parsed.use_cfg_parallel else 1
     return math.prod(degrees) * cfg_degree
 

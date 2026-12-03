@@ -54,6 +54,7 @@ from xfuser.core.distributed.attention_a2a import (
     use_fused_a2a_interleave,
     use_fused_a2a_packed,
 )
+from xfuser.model_executor.layers import usp_attention2d
 from xfuser.model_executor.layers import usp_sdma
 
 # Backends whose kernel cost can be load-balanced across Ulysses ranks, i.e. the
@@ -939,6 +940,27 @@ def USP(
     if kv_head_repeat > 1:
         key, value = _repeat_kv_heads(key, value, kv_head_repeat)
 
+    def kv_split_attention(attention_function, query, key, value, **kwargs):
+        """The K/V-split stage: attention2D when selected and it covers the call, else ring."""
+        if usp_attention2d.selected():
+            out = usp_attention2d.run(
+                query,
+                key,
+                value,
+                backend=hb_backend,
+                joint=bool(joint_strategy),
+                is_causal=is_causal,
+                dropout_p=dropout_p,
+                fp8_comms=fp8_comms,
+                has_kv_cache=_has_kv_cache(attn_layer),
+                head_balanced=hb_applied,
+                attention_kwargs=attention_kwargs,
+                extra_inputs=extra_inputs,
+            )
+            if out is not None:
+                return out
+        return ring_attn(attention_function, query, key, value, **kwargs)
+
     if get_sequence_parallel_world_size() == 1:  # No SP
         out, _ = attention_function(
             query,
@@ -950,8 +972,8 @@ def USP(
             attention_kwargs=attention_kwargs,
         )
 
-    elif ulysses_world_size == 1:  # Ring only
-        out = ring_attn(
+    elif ulysses_world_size == 1:  # Ring or attention2D only
+        out = kv_split_attention(
             attention_function,
             query,
             key,
@@ -973,8 +995,8 @@ def USP(
                 joint_attn_kwargs=joint_attn_kwargs,
                 attention_kwargs=attention_kwargs,
             )
-        else:  # USP
-            out = ring_attn(
+        else:  # Ulysses with ring or attention2D
+            out = kv_split_attention(
                 attention_function,
                 query,
                 key,

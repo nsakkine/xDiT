@@ -148,6 +148,10 @@ class DataParallelConfig:
 class SequenceParallelConfig:
     ulysses_degree: Optional[int] = None
     ring_degree: Optional[int] = None
+    # attention2D splits K/V like ring attention, so it takes the ring's place in the SP grid.
+    attention2d_degree: int = 1
+    # Ranks that all-gather K/V in attention2D; None takes the ranks of each host.
+    attention2d_kv_group_size: Optional[int] = None
     shard_dit: bool = False
     dit_parallel_size: int = 1
 
@@ -158,7 +162,16 @@ class SequenceParallelConfig:
         if self.ring_degree is None:
             self.ring_degree = 1
             logger.info(f"Ring degree not set, using default value {self.ring_degree}")
-        self.sp_degree = self.ulysses_degree * self.ring_degree
+        if self.attention2d_degree > 1 and self.ring_degree > 1:
+            raise ValueError("attention2d_degree and ring_degree both split K/V; set only one above 1")
+        if self.attention2d_kv_group_size is not None and self.attention2d_kv_group_size < 2:
+            raise ValueError("attention2d_kv_group_size must be at least 2: a K/V group all-gathers K/V")
+        if self.attention2d_kv_group_size is not None and self.attention2d_degree % self.attention2d_kv_group_size:
+            raise ValueError(
+                f"attention2d_kv_group_size {self.attention2d_kv_group_size} does not divide "
+                f"attention2d_degree {self.attention2d_degree}"
+            )
+        self.sp_degree = self.ulysses_degree * self.ring_degree * self.attention2d_degree
         if self.sp_degree == 1 and self.shard_dit:
             self.shard_dit = False
             logger.info("Sequence parallelism not set, model sharding disabled")
@@ -276,6 +289,8 @@ class ParallelConfig:
         self.fs_degree = self.fs_config.fs_degree
         self.ulysses_degree = self.sp_config.ulysses_degree
         self.ring_degree = self.sp_config.ring_degree
+        self.attention2d_degree = self.sp_config.attention2d_degree
+        self.attention2d_kv_group_size = self.sp_config.attention2d_kv_group_size
         self.use_parallel_vae = self.vae_config.use_parallel_vae
 
 

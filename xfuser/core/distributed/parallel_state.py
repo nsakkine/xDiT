@@ -109,6 +109,21 @@ def get_ring_parallel_rank():
     return get_sp_group().ring_rank
 
 
+# attention2D. Its group is the SP group's K/V split (the ring group), so the ring getters above
+# also report it; model code that depends on K/V being split keeps working.
+def get_attention2d_parallel_world_size():
+    return get_sp_group().attention2d_world_size
+
+
+def get_attention2d_parallel_rank():
+    return get_sp_group().attention2d_rank
+
+
+def get_attention2d_kv_group_size():
+    """Ranks that all-gather K/V in attention2D; None takes the ranks of each host."""
+    return get_sp_group().attention2d_kv_group_size
+
+
 # PP
 def get_pp_group() -> PipelineGroupCoordinator:
     assert _PP is not None, "pipeline model parallel group is not initialized"
@@ -374,6 +389,8 @@ def initialize_model_parallel(
     sequence_parallel_degree: Optional[int] = None,
     ulysses_degree: int = 1,
     ring_degree: int = 1,
+    attention2d_degree: int = 1,
+    attention2d_kv_group_size: Optional[int] = None,
     tensor_parallel_degree: int = 1,
     pipeline_parallel_degree: int = 1,
     fully_shard_degree: int = 1,
@@ -389,9 +406,14 @@ def initialize_model_parallel(
     Arguments:
         data_parallel_degree: number of data parallelism groups.
         classifier_free_guidance_degree: number of GPUs used for Classifier Free Guidance (CFG)
-        sequence_parallel_degree: number of GPUs used for sequence parallelism. sequence_parallel_degree = ulysses_degree * ring_degree
+        sequence_parallel_degree: number of GPUs used for sequence parallelism.
+            sequence_parallel_degree = ulysses_degree * ring_degree * attention2d_degree
         ulysses_degree: number of GPUs used for ulysses sequence parallelism.
         ring_degree: number of GPUs used for ring sequence parallelism.
+        attention2d_degree: number of GPUs used for attention2D sequence parallelism. It splits
+            K/V like ring attention, so ring_degree must be 1 when it is above 1.
+        attention2d_kv_group_size: ranks that all-gather K/V in attention2D (default: the ranks
+            of each host).
         tensor_parallel_degree: number of GPUs used for tensor parallelism.
         pipeline_parallel_degree: number of GPUs used for pipeline parallelism.
         backend: distributed backend of pytorch collective comm.
@@ -427,15 +449,22 @@ def initialize_model_parallel(
     world_size: int = torch.distributed.get_world_size()
     backend = backend or torch.distributed.get_backend(get_world_group().device_group)
 
+    if attention2d_degree > 1 and ring_degree > 1:
+        raise ValueError("attention2d_degree and ring_degree both split K/V; set only one above 1")
+    # attention2D takes the ring's place in the SP grid.
+    kv_split_degree = ring_degree * attention2d_degree
+
     if sequence_parallel_degree is None:
-        sequence_parallel_degree = ring_degree * ulysses_degree
+        sequence_parallel_degree = kv_split_degree * ulysses_degree
         logger.info(
-            f"sequence_parallel_degree is not provided, using ring_degree * ulysses_degree = {sequence_parallel_degree}"
+            "sequence_parallel_degree is not provided, using ring_degree * attention2d_degree * "
+            f"ulysses_degree = {sequence_parallel_degree}"
         )
 
-    if sequence_parallel_degree != ring_degree * ulysses_degree:
+    if sequence_parallel_degree != kv_split_degree * ulysses_degree:
         raise ValueError(
-            f"sequence_parallel_degree is not equal to ring_degree * ulysses_degree, {sequence_parallel_degree} != {ring_degree} * {ulysses_degree}"
+            "sequence_parallel_degree is not equal to ring_degree * attention2d_degree * ulysses_degree, "
+            f"{sequence_parallel_degree} != {ring_degree} * {attention2d_degree} * {ulysses_degree}"
         )
 
     # FIXME: Since the async p2p communication operation of NPU is not same as cuda in torch,
@@ -517,7 +546,7 @@ def initialize_model_parallel(
 
         set_seq_parallel_pg(
             sp_ulysses_degree=ulysses_degree,
-            sp_ring_degree=ring_degree,
+            sp_ring_degree=kv_split_degree,
             rank=get_world_group().rank_in_group,
             world_size=dit_parallel_size,
         )
@@ -529,6 +558,8 @@ def initialize_model_parallel(
             parallel_mode="sequence",
             ulysses_group=PROCESS_GROUP.ULYSSES_PG,
             ring_group=PROCESS_GROUP.RING_PG,
+            attention2d=attention2d_degree > 1,
+            attention2d_kv_group_size=attention2d_kv_group_size,
         )
     else:
         _SP = init_model_parallel_group(

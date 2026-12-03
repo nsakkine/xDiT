@@ -38,6 +38,7 @@ from xfuser.model_executor.layers.fused_qk_norm_rope_wan_flydsl import (
     wan_flydsl_hadamard,
     _HAS_FLYDSL,
 )
+from xfuser.model_executor.layers import usp_attention2d
 from xfuser.model_executor.layers import usp_sdma
 
 env_info = PACKAGES_CHECKER.get_packages_info()
@@ -133,6 +134,13 @@ class xFuserWanAttnProcessor(WanAttnProcessor):
             encoder_hidden_states,
         )
         query, key, value = self._get_qkv_projections(attn, hidden_states, encoder_hidden_states)
+
+        if self._use_attention2d(rotary_emb):
+            out = self._call_attention2d(
+                attn, query, key, value, encoder_hidden_states_img, rotary_emb, activation_dtype
+            )
+            if out is not None:
+                return out
 
         # Collapse norm_q -> norm_k -> apply_rotary_emb(q) -> apply_rotary_emb(k)
         # into a single FlyDSL kernel: inductor cannot fuse RoPE into the norm
@@ -270,6 +278,48 @@ class xFuserWanAttnProcessor(WanAttnProcessor):
             attention_a2a_pending=pending,
         ).transpose(1, 2)
         return self._finish_attention(attn, output, activation_dtype)
+
+    def _use_attention2d(self, rotary_emb) -> bool:
+        return (
+            usp_attention2d.selected()
+            and not self.is_cross_attention
+            and self.attention_function is USP
+            and _HAS_FLYDSL
+            and rotary_emb is not None
+        )
+
+    def _call_attention2d(self, attn, query, key, value, encoder_hidden_states_img, rotary_emb, activation_dtype):
+        """Self-attention on attention2D without Ulysses, normalizing and rotating K straight into
+        its send buffer; None when the call must go through USP instead."""
+        from xfuser.model_executor.layers.usp import _has_kv_cache
+
+        runtime_state = get_runtime_state()
+        if getattr(runtime_state, "_xdit_compile_capture_bypass_attention", False):
+            return None
+        reason = usp_attention2d.wan_unsupported_reason(
+            query,
+            value,
+            attn.norm_k,
+            attn.heads,
+            backend=runtime_state.attention_backend,
+            joint=False,
+            is_causal=False,
+            dropout_p=0.0,
+            fp8_comms=runtime_state.fp8_comms,
+            has_kv_cache=_has_kv_cache(attn),
+            head_balanced=runtime_state.runtime_config.use_sparseattn_head_balance,
+            attention_kwargs=self.attention_kwargs,
+            extra_inputs=[],
+        )
+        if reason is not None:
+            return None
+        query, _ = fused_qk_norm_rope(
+            query, query, attn.norm_q, attn.norm_q, rotary_emb[0], rotary_emb[1], attn.heads, single_role=True
+        )
+        value = value.unflatten(2, (attn.heads, -1))
+        hidden_states = usp_attention2d.wan_attention(query, key, value, attn.norm_k, rotary_emb, self.attention_kwargs)
+        hidden_states_img = self._call_i2v_attention(attn, query, encoder_hidden_states_img, None, activation_dtype)
+        return self._finish_attention(attn, hidden_states, activation_dtype, hidden_states_img)
 
     @staticmethod
     def _split_i2v_context(attn, encoder_hidden_states):

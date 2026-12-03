@@ -1017,3 +1017,8 @@ class SequenceParallelGroupCoordinator(GroupCoordinator):
         else:
             self.ulysses_world_size = self.ring_world_size = 1
             self.ulysses_rank = self.ring_rank = 0
+        # attention2D runs on the ring group, which then is its K/V split.
+        attention2d = kwargs.get("attention2d", False) and self.ring_world_size > 1
+        self.attention2d_world_size = self.ring_world_size if attention2d else 1
+        self.attention2d_rank = self.ring_rank if attention2d else 0
+        self.attention2d_kv_group_size = kwargs.get("attention2d_kv_group_size") if attention2d else None

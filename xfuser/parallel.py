@@ -40,6 +40,7 @@ class xDiTParallel:
         parallel_info = (
             f"dp{self.config.parallel_config.dp_degree}_cfg{self.config.parallel_config.cfg_degree}_"
             f"ulysses{self.config.parallel_config.ulysses_degree}_ring{self.config.parallel_config.ring_degree}_"
+            f"attention2d{self.config.parallel_config.attention2d_degree}_"
             f"pp{self.config.parallel_config.pp_degree}_patch{self.config.parallel_config.pp_config.num_pipeline_patch}"
         )
         if is_dp_last_group():

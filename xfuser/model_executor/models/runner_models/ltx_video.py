@@ -101,7 +101,7 @@ class xFuserLTXVideoModel(xFuserModel):
                 "no negative branch to run on the second rank."
             )
 
-        ring_degree = self.config.ring_degree or 1
+        ring_degree = self.config.kv_split_degree
         sp_degree = (self.config.ulysses_degree or 1) * ring_degree
         tokens = ltx_video_token_count(input_args["height"], input_args["width"], num_frames)
         # USP now drops the padded keys of each ring step when valid_kv_len is
