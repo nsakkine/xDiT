@@ -65,6 +65,7 @@ class AttentionBackendType(Enum):
     AITER_F6F4_SOL = "AITER F6F4 Sol"
     AITER_MXFP4_SOL = "AITER MXFP4 Sol"
     AITER_BF16_SOL3 = "AITER BF16 Sol3"
+    AITER_F6F6_SOL3 = "AITER F6F6 Sol3"
     AITER_SAGE = "AITER Sage"
     AITER_SPARSE_SAGE = "AITER Sparse Sage"
     AITER_SAGE_V2 = "AITER Sage V2"

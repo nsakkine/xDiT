@@ -372,7 +372,7 @@ class xFuserArgs:
     # AITER MHA v4 Sol-Attn (the AITER_*_SOL backends)
     solattn_beta: float = 0.5
     solattn_beta_schedule: Optional[str] = None
-    # AITER MHA v4 Sol^3 (AITER_BF16_SOL3): beta1,beta2,beta3
+    # AITER MHA v4 Sol^3 (the AITER_*_SOL3 backends): beta1,beta2,beta3
     sol3_betas: str = "1.9,0.0,1.125"
     # NVIDIA Sol-Attn (the SOL_ATTN backend)
     sol_attn_tau: float = 0.2
@@ -1602,7 +1602,7 @@ class xFuserArgs:
             type=str,
             default="1.9,0.0,1.125",
             metavar="B1,B2,B3",
-            help="Routing thresholds of AITER_BF16_SOL3: a KV block is Full above mean + B1*std "
+            help="Routing thresholds of the AITER_*_SOL3 backends: a KV block is Full above mean + B1*std "
             "of the pooled scores, Mixed above mean + B2*std of the estimated block mass, and a "
             "key in a Mixed block is computed above mean + B3*std of the Mixed keys' scores.",
         )

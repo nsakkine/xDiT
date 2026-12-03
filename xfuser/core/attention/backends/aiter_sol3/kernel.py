@@ -1,14 +1,15 @@
-"""AITER Sol^3 launcher. Imported when AITER_BF16_SOL3 is selected."""
+"""AITER Sol^3 launcher. Imported when one of the AITER_*_SOL3 backends is selected."""
 
-from aiter.ops.mha_v4 import mha_v4_sol3
+from aiter.ops.mha_v4 import AttentionFormat, mha_v4_sol3
 
 from xfuser.core.attention.spec import AttnCall
 
 DEFAULT_BETAS = (1.9, 0.0, 1.125)
 
 
-def sol3(query, key, value, call: AttnCall):
-    """Sol^3 over BHSD bf16 tensors. A declared trailing key pad is dropped by length."""
+def sol3(query, key, value, call: AttnCall, *, qkv_format: str):
+    """Sol^3 over BHSD bf16 tensors, quantized to `qkv_format` inside the op. A declared trailing
+    key pad is dropped by length."""
     kwargs = call.attention_kwargs
     beta1, beta2, beta3 = kwargs.get("sol3_betas") or DEFAULT_BETAS
     query = query.permute(0, 2, 1, 3).contiguous()
@@ -17,5 +18,5 @@ def sol3(query, key, value, call: AttnCall):
     if call.varlen is not None:
         valid = int(kwargs["valid_kv_len"])
         key, value = key[:, :valid].contiguous(), value[:, :valid].contiguous()
-    out = mha_v4_sol3(query, key, value, beta1, beta2, beta3)
+    out = mha_v4_sol3(query, key, value, beta1, beta2, beta3, qkv_format=AttentionFormat[qkv_format])
     return out.permute(0, 2, 1, 3), None
