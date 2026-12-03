@@ -1,5 +1,5 @@
 """USP's K/V-split stage as attention2D (arXiv:2503.15758): the K/V all-gather fused with the MHA
-v4 bf16 kernel on a grid of K/V groups x Q groups (ROCm, experimental).
+v4 kernels on a grid of K/V groups x Q groups (ROCm, experimental).
 
 Selected with --attention2d_degree N or KV_GROUPxQ_GROUP. attention2D is a sequence-parallel
 dimension like ring: SP = ulysses x ring x attention2d, its group sits where the ring group would
@@ -16,6 +16,11 @@ ranks exchange Q chunks and send the partial outputs back, which are merged by L
   same index in each K/V group.
 * AITER_FUSED_GATHER_CROSS (optional, "sdma" / "rdma"): transport within a Q group. Default: SDMA
   when the Q group is on one host, RDMA (MORI GDA) otherwise.
+* Precision follows the attention backend: AITER_I8FP8, AITER_MXFP8, AITER_F6F6 and
+  AITER_MXFP4 / AITER_F4F4 run the op's recipe of the same MHA v4 row, which quantizes Q, K and V
+  per call and moves them quantized (the per-tensor scales agreed by an all-reduce over the
+  group); F6F6 and MXFP4 need the local sequence to be a multiple of 128. Backends that do not
+  quantize Q/K run it in bf16; other quantizing backends have no attention2D recipe.
 
 MORI_ENABLE_SDMA=1 and HSA_ENABLE_IPC_MODE_LEGACY=1 must be set; XDIT_ATTENTION2D_CHECK=1 raises
 when a peer's K/V misses the arrival timeout (at a host sync per call). Calls this path does not
@@ -33,10 +38,12 @@ from typing import Optional
 import torch
 
 from xfuser.core.attention import registry as attention_registry
+from xfuser.core.attention.spec import AttentionBackendType
 from xfuser.core.distributed import (
     get_attention2d_kv_group_size,
     get_attention2d_parallel_world_size,
     get_ulysses_parallel_world_size,
+    model_parallel_is_initialized,
 )
 from xfuser.logger import init_logger, warn_once
 
@@ -57,13 +64,23 @@ _CUSTOM_OP_OPTIONS = (
     if hasattr(torch, "Tag") and "tags" in inspect.signature(torch.library.custom_op).parameters
     else {}
 )
+# The op's quantized recipes, by the MHA v4 backend whose dense row they run.
+_RECIPES = {
+    AttentionBackendType.AITER_I8FP8: "i8fp8",
+    AttentionBackendType.AITER_MXFP8: "mxfp8",
+    AttentionBackendType.AITER_F6F6: "mxfp6",
+    AttentionBackendType.AITER_MXFP4: "mxfp4",
+    AttentionBackendType.AITER_F4F4: "mxfp4",
+}
+# Recipes whose scale images are per 128-token tile, so a chunk must be whole tiles.
+_TILED = ("mxfp6", "mxfp4")
 _INSTANCES = {}
 # Reading the timeout flag syncs the host on every call.
 _CHECK_TIMEOUTS = os.environ.get("XDIT_ATTENTION2D_CHECK", "0") == "1"
 
 
 def selected() -> bool:
-    return get_attention2d_parallel_world_size() > 1
+    return model_parallel_is_initialized() and get_attention2d_parallel_world_size() > 1
 
 
 @functools.cache
@@ -72,6 +89,21 @@ def _has_op() -> bool:
         return importlib.util.find_spec("aiter.ops.fused_gather_attention") is not None
     except ImportError:
         return False
+
+
+@functools.cache
+def _has_recipes() -> bool:
+    from aiter.ops.fused_gather_attention import FusedGatherAttention
+
+    return "recipe" in inspect.signature(FusedGatherAttention).parameters
+
+
+def recipe_for(backend) -> Optional[str]:
+    """The op's recipe for `backend`, or None when the backend quantizes in a way it has none for."""
+    if backend in _RECIPES:
+        return _RECIPES[backend]
+    spec = attention_registry.find(backend)
+    return None if spec is not None and spec.low_precision else "bf16"
 
 
 def unsupported_reason(
@@ -110,6 +142,13 @@ def unsupported_reason(
     spec = attention_registry.find(backend)
     if spec is not None and spec.sparsity is not None:
         return f"sparse backend {getattr(backend, 'name', backend)}"
+    recipe = recipe_for(backend)
+    if recipe is None:
+        return f"backend {getattr(backend, 'name', backend)} quantizes in a way no attention2D recipe matches"
+    if recipe != "bf16" and not _has_recipes():
+        return f"the installed aiter's FusedGatherAttention has no {recipe} recipe"
+    if recipe in _TILED and query.shape[2] % 128:
+        return f"the {recipe} recipe needs a local sequence that is a multiple of 128, not {query.shape[2]}"
     kwargs = attention_kwargs or {}
     unforwarded = [k for k in _UNFORWARDED_KWARGS if kwargs.get(k) is not None]
     if unforwarded:
@@ -127,8 +166,8 @@ def unsupported_reason(
     return None
 
 
-def _instance(heads: int, local_seq: int):
-    key = (heads, local_seq)
+def _instance(heads: int, local_seq: int, recipe: str = "bf16"):
+    key = (heads, local_seq, recipe)
     if key not in _INSTANCES:
         from aiter.ops.fused_gather_attention import FusedGatherAttention
         from yunchang.globals import PROCESS_GROUP
@@ -136,13 +175,16 @@ def _instance(heads: int, local_seq: int):
         kv_group_size = get_attention2d_kv_group_size()
         logger.info(
             f"attention2D: {heads} heads x {local_seq} local tokens over "
-            f"{get_attention2d_parallel_world_size()} ranks (K/V group {kv_group_size or 'ranks per host'})."
+            f"{get_attention2d_parallel_world_size()} ranks (K/V group {kv_group_size or 'ranks per host'}), "
+            f"{recipe}."
         )
+        kwargs = {} if recipe == "bf16" else {"recipe": recipe}
         _INSTANCES[key] = FusedGatherAttention(
             heads,
             local_seq,
             group=PROCESS_GROUP.RING_PG,
             node_size=kv_group_size,
+            **kwargs,
         )
     return _INSTANCES[key]
 
@@ -159,11 +201,11 @@ def _valid_kv_len(attention_kwargs) -> Optional[int]:
 
 @torch.library.custom_op("xfuser::attention2d", mutates_args=(), **_CUSTOM_OP_OPTIONS)
 def _attention2d(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, valid_kv_len: Optional[int]
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, valid_kv_len: Optional[int], recipe: str
 ) -> torch.Tensor:
     """[b, H, s, d] inputs -> contiguous [b, s, H, d] output."""
     b, h, s, d = query.shape
-    fga = _instance(h, s)
+    fga = _instance(h, s, recipe)
     out = torch.empty((b, s, h, d), dtype=query.dtype, device=query.device)
     for i in range(b):
         q, k, v = (t[i] if t.stride(-1) == 1 else t[i].contiguous() for t in (query, key, value))
@@ -173,7 +215,7 @@ def _attention2d(
 
 
 @_attention2d.register_fake
-def _(query, key, value, valid_kv_len):
+def _(query, key, value, valid_kv_len, recipe):
     b, h, s, d = query.shape
     return query.new_empty((b, s, h, d))
 
@@ -227,7 +269,7 @@ def run(query, key, value, **settings) -> Optional[torch.Tensor]:
     if reason is not None:
         warn_once(logger, f"attention2D: {reason}; using ring attention on the attention2D group.")
         return None
-    out = _attention2d(query, key, value, _valid_kv_len(settings["attention_kwargs"]))
+    out = _attention2d(query, key, value, _valid_kv_len(settings["attention_kwargs"]), recipe_for(settings["backend"]))
     return out.transpose(1, 2)
 
 
@@ -238,6 +280,9 @@ def wan_unsupported_reason(query, value, norm_k, heads: int, **settings) -> Opti
     attention2D after its Ulysses all-to-all."""
     if get_ulysses_parallel_world_size() != 1:
         return "Ulysses parallelism (K must go through the all-to-all)"
+    recipe = recipe_for(settings["backend"])
+    if recipe not in (None, "bf16"):
+        return f"the {recipe} recipe quantizes K itself"
     q = query.unflatten(2, (heads, -1)).transpose(1, 2)
     v = value.unflatten(2, (heads, -1)).transpose(1, 2)
     reason = unsupported_reason(q, q, v, **settings)

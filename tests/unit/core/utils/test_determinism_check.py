@@ -11,6 +11,7 @@ import torch
 from PIL import Image
 
 from xfuser.config.args import FlexibleArgumentParser, xFuserArgs
+from xfuser.config.attention2d import parse_attention2d_degree
 from xfuser.core.utils.determinism_check_results import (
     _count_determinism_failures_in_log,
     _failed_output_statistics,
@@ -696,6 +697,7 @@ def test_result_parsers_match_determinism_failure_artifacts(monkeypatch, tmp_pat
     model.config.use_torch_compile = False
     model.config.ulysses_degree = 1
     model.config.ring_degree = 1
+    model.config.attention2d = parse_attention2d_degree(1)
     model.config.task = None
     model.settings.output_name = "coupling"
 
