@@ -16,11 +16,12 @@ ranks exchange Q chunks and send the partial outputs back, which are merged by L
   same index in each K/V group.
 * AITER_FUSED_GATHER_CROSS (optional, "sdma" / "rdma"): transport within a Q group. Default: SDMA
   when the Q group is on one host, RDMA (MORI GDA) otherwise.
-* Precision follows the attention backend: AITER_I8FP8, AITER_MXFP8, AITER_F6F6 and
-  AITER_MXFP4 / AITER_F4F4 run the op's recipe of the same MHA v4 row, which quantizes Q, K and V
-  per call and moves them quantized (the per-tensor scales agreed by an all-reduce over the
-  group); F6F6 and MXFP4 need the local sequence to be a multiple of 128. Backends that do not
-  quantize Q/K run it in bf16; other quantizing backends have no attention2D recipe.
+* Precision follows the attention backend: AITER_BF16FP8, AITER_I8FP8, AITER_MXFP8, AITER_F8F6,
+  AITER_MXFP6, AITER_F6F6, AITER_F6F4 and AITER_MXFP4 / AITER_F4F4 run the op's recipe of the
+  same MHA v4 row, which quantizes Q, K and V per call and moves them quantized (the per-tensor
+  and per-channel scales agreed by an all-reduce over the group); with MXFP6 or MXFP4 K or V the
+  local sequence must be a multiple of 128. Other backends that do not quantize Q/K run it in
+  bf16; other quantizing backends have no attention2D recipe.
 
 MORI_ENABLE_SDMA=1 and HSA_ENABLE_IPC_MODE_LEGACY=1 must be set; XDIT_ATTENTION2D_CHECK=1 raises
 when a peer's K/V misses the arrival timeout (at a host sync per call). Calls this path does not
@@ -66,14 +67,18 @@ _CUSTOM_OP_OPTIONS = (
 )
 # The op's quantized recipes, by the MHA v4 backend whose dense row they run.
 _RECIPES = {
+    AttentionBackendType.AITER_BF16FP8: "bf16fp8",
     AttentionBackendType.AITER_I8FP8: "i8fp8",
     AttentionBackendType.AITER_MXFP8: "mxfp8",
+    AttentionBackendType.AITER_F8F6: "f8f6",
+    AttentionBackendType.AITER_MXFP6: "f6f8",
     AttentionBackendType.AITER_F6F6: "mxfp6",
+    AttentionBackendType.AITER_F6F4: "f6f4",
     AttentionBackendType.AITER_MXFP4: "mxfp4",
     AttentionBackendType.AITER_F4F4: "mxfp4",
 }
-# Recipes whose scale images are per 128-token tile, so a chunk must be whole tiles.
-_TILED = ("mxfp6", "mxfp4")
+# Recipes with K or V laid out per 128-token tile, so a chunk must be whole tiles.
+_TILED = ("f8f6", "f6f8", "mxfp6", "f6f4", "mxfp4")
 _INSTANCES = {}
 # Reading the timeout flag syncs the host on every call.
 _CHECK_TIMEOUTS = os.environ.get("XDIT_ATTENTION2D_CHECK", "0") == "1"
@@ -92,10 +97,15 @@ def _has_op() -> bool:
 
 
 @functools.cache
-def _has_recipes() -> bool:
-    from aiter.ops.fused_gather_attention import FusedGatherAttention
+def _recipes() -> tuple:
+    """The recipes the installed aiter's FusedGatherAttention takes."""
+    from aiter.ops import fused_gather_attention as op
 
-    return "recipe" in inspect.signature(FusedGatherAttention).parameters
+    if hasattr(op, "RECIPES"):
+        return op.RECIPES
+    if "recipe" in inspect.signature(op.FusedGatherAttention).parameters:
+        return ("bf16", "fp8", "i8fp8", "mxfp8", "mxfp6", "mxfp4")
+    return ("bf16",)
 
 
 def recipe_for(backend) -> Optional[str]:
@@ -145,7 +155,7 @@ def unsupported_reason(
     recipe = recipe_for(backend)
     if recipe is None:
         return f"backend {getattr(backend, 'name', backend)} quantizes in a way no attention2D recipe matches"
-    if recipe != "bf16" and not _has_recipes():
+    if recipe not in _recipes():
         return f"the installed aiter's FusedGatherAttention has no {recipe} recipe"
     if recipe in _TILED and query.shape[2] % 128:
         return f"the {recipe} recipe needs a local sequence that is a multiple of 128, not {query.shape[2]}"
