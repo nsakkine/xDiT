@@ -20,7 +20,8 @@ ranks exchange Q chunks and send the partial outputs back, which are merged by L
   AITER_MXFP6, AITER_F6F6, AITER_F6F4 and AITER_MXFP4 / AITER_F4F4 run the op's recipe of the
   same MHA v4 row, which quantizes Q, K and V per call and moves them quantized (the per-tensor
   and per-channel scales agreed by an all-reduce over the group); with MXFP6 or MXFP4 K or V the
-  local sequence must be a multiple of 128. Other backends that do not quantize Q/K run it in
+  local sequence must be a multiple of 128, which models that pad by `pad_multiple` (Wan) make
+  it. Other backends that do not quantize Q/K run it in
   bf16; other quantizing backends have no attention2D recipe.
 
 MORI_ENABLE_SDMA=1 and HSA_ENABLE_IPC_MODE_LEGACY=1 must be set; XDIT_ATTENTION2D_CHECK=1 raises
@@ -33,6 +34,7 @@ targets, which a CUDA graph replay would not.
 import functools
 import importlib.util
 import inspect
+import math
 import os
 from typing import Optional
 
@@ -114,6 +116,18 @@ def recipe_for(backend) -> Optional[str]:
         return _RECIPES[backend]
     spec = attention_registry.find(backend)
     return None if spec is not None and spec.low_precision else "bf16"
+
+
+def pad_multiple(sp_world_size: int) -> int:
+    """What a model pads its SP sequence to a multiple of: the SP world, or with a recipe laid out
+    per 128-token tile, also a whole number of tiles per attention2D chunk."""
+    if not selected():
+        return sp_world_size
+    from xfuser.core.distributed import get_runtime_state
+
+    if recipe_for(get_runtime_state().attention_backend) not in _TILED:
+        return sp_world_size
+    return math.lcm(sp_world_size, get_attention2d_parallel_world_size() * 128)
 
 
 def unsupported_reason(
