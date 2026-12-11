@@ -3,9 +3,10 @@
 Sol^3 computes the KV blocks its routing marks Full exactly, then, inside the
 blocks it marks Mixed, the single keys that score above a threshold. Each other
 block contributes through its pooled K/V, weighted by the keys of it not
-computed. Five rows on gfx950, each with the Q/K/V of the Sol recipe of its
-name: BF16, FP8, MXFP8, F6F6 and MXFP4. F6F6's and MXFP4's gathered keys take
-V from an FP8 copy, since their packed V cannot be read by key.
+computed. Seven rows on gfx950, each with the Q/K/V of the Sol recipe of its
+name: BF16, BF16FP8, I8FP8, FP8, MXFP8, F6F6 and MXFP4. F6F6's and MXFP4's
+gathered keys take V from an FP8 copy, since their packed V cannot be read by
+key.
 """
 
 from xfuser.core.attention.constraints import (
@@ -25,10 +26,12 @@ MXFP8_SCALES = {
     "k_scale_mode": "E8M0_PER_1X32",
     "v_scale_mode": "F32_PER_TENSOR",
 }
-# AITER_<name>_SOL3 and the recipe mha_v4_sol3 runs for it: a qkv_format, and for MXFP8 the
-# scale modes that select it from FP8.
+# AITER_<name>_SOL3 and the recipe mha_v4_sol3 runs for it: a qkv_format, a v_format where V's
+# differs, and for MXFP8 the scale modes that select it from FP8.
 RECIPES = {
     "BF16": {"qkv_format": "BF16"},
+    "BF16FP8": {"qkv_format": "BF16", "v_format": "FP8_E4M3"},
+    "I8FP8": {"qkv_format": "INT8", "v_format": "FP8_E4M3"},
     "FP8": {"qkv_format": "FP8_E4M3"},
     "MXFP8": {"qkv_format": "FP8_E4M3", **MXFP8_SCALES},
     "F6F6": {"qkv_format": "MXFP6"},
