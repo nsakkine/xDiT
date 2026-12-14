@@ -2,11 +2,21 @@
 
 from typing import Optional
 
-from aiter.ops.mha_v4 import AttentionFormat, AttentionScaleMode, mha_v4_sol3
+from aiter.ops.mha_v4 import (
+    AttentionFormat,
+    AttentionScaleMode,
+    mha_v4_sol3,
+    native_fp8_format,
+)
 
 from xfuser.core.attention.spec import AttnCall
 
 DEFAULT_BETAS = (1.9, 0.0, 1.125)
+
+
+def _format(name):
+    """An AttentionFormat by name, with "native" resolved against the active GPU."""
+    return native_fp8_format() if name == "native" else AttentionFormat[name]
 
 
 def sol3(
@@ -37,8 +47,8 @@ def sol3(
         beta1,
         beta2,
         beta3,
-        qkv_format=AttentionFormat[qkv_format],
-        v_format=None if v_format is None else AttentionFormat[v_format],
+        qkv_format=_format(qkv_format),
+        v_format=None if v_format is None else _format(v_format),
         **{name: AttentionScaleMode[mode] for name, mode in scale_modes.items()},
     )
     return out.permute(0, 2, 1, 3), None
